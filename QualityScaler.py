@@ -5,6 +5,7 @@ from functools  import cache
 from time       import sleep
 from webbrowser import open as open_browser
 from subprocess import run  as subprocess_run
+import subprocess
 from shutil     import rmtree as remove_directory
 from timeit     import default_timer as timer
 
@@ -50,10 +51,21 @@ from os.path import (
 )
 
 from subprocess import (
-    Popen as subprocess_Popen,
-    STARTUPINFO,
-    STARTF_USESHOWWINDOW
+    Popen as subprocess_Popen
 )
+
+# Platform-specific imports
+if sys.platform == "win32":
+    try:
+        from subprocess import STARTUPINFO, STARTF_USESHOWWINDOW
+    except ImportError:
+        # Fallback if not available
+        STARTUPINFO = None
+        STARTF_USESHOWWINDOW = None
+else:
+    # Linux/macOS - these don't exist
+    STARTUPINFO = None
+    STARTF_USESHOWWINDOW = None
 
 # Third-party library imports
 from natsort import natsorted
@@ -174,8 +186,18 @@ video_codec_list = [
 OUTPUT_PATH_CODED    = "Same path as input files"
 DOCUMENT_PATH        = os_path_join(os_path_expanduser('~'), 'Documents')
 USER_PREFERENCE_PATH = find_by_relative_path(f"{DOCUMENT_PATH}{os_separator}{app_name}_{version}_UserPreference.json")
-FFMPEG_EXE_PATH      = find_by_relative_path(f"Assets{os_separator}ffmpeg.exe")
-EXIFTOOL_EXE_PATH    = find_by_relative_path(f"Assets{os_separator}exiftool.exe")
+# Platform-specific FFMPEG path
+if sys.platform == "win32":
+    FFMPEG_EXE_PATH = find_by_relative_path(f"Assets{os_separator}ffmpeg.exe")
+else:
+    # On Linux/macOS, try to use system ffmpeg
+    FFMPEG_EXE_PATH = "ffmpeg"
+# Platform-specific EXIFTOOL path
+if sys.platform == "win32":
+    EXIFTOOL_EXE_PATH = find_by_relative_path(f"Assets{os_separator}exiftool.exe")
+else:
+    # On Linux/macOS, try to use system exiftool
+    EXIFTOOL_EXE_PATH = "exiftool"
 
 FRAMES_TO_SAVE_BATCH = 32
 
@@ -265,14 +287,23 @@ class AI_upscale:
 
     def _load_inferenceSession(self) -> None:
         
-        providers = ['DmlExecutionProvider']
-
-        match self.directml_gpu:
-            case 'Auto':  provider_options = [{"performance_preference": "high_performance"}]
-            case 'GPU 1': provider_options = [{"device_id": "0"}]
-            case 'GPU 2': provider_options = [{"device_id": "1"}]
-            case 'GPU 3': provider_options = [{"device_id": "2"}]
-            case 'GPU 4': provider_options = [{"device_id": "3"}]
+        # Platform-specific providers
+        if sys.platform == "win32":
+            # Windows: Use DirectML
+            providers = ['DmlExecutionProvider']
+            match self.directml_gpu:
+                case 'Auto':  provider_options = [{"performance_preference": "high_performance"}]
+                case 'GPU 1': provider_options = [{"device_id": "0"}]
+                case 'GPU 2': provider_options = [{"device_id": "1"}]
+                case 'GPU 3': provider_options = [{"device_id": "2"}]
+                case 'GPU 4': provider_options = [{"device_id": "3"}]
+        else:
+            # Linux/macOS: Try CUDA first, fallback to CPU
+            providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
+            provider_options = [
+                {'device_id': 0},  # CUDA options
+                {'num_threads': 4}  # CPU options
+            ]
 
         inference_session = onnxruntime_InferenceSession(
             path_or_bytes    = self.AI_model_path, 
@@ -1974,7 +2005,7 @@ def upscale_video(
         
         # 5. Execute FFMPEG command
         startupinfo = None
-        if sys.platform == "win32":
+        if sys.platform == "win32" and STARTUPINFO is not None:
             startupinfo = STARTUPINFO()
             startupinfo.dwFlags |= STARTF_USESHOWWINDOW
 
@@ -2948,7 +2979,19 @@ class App():
         window.title('')
         window.geometry("1000x675")
         window.resizable(False, False)
-        window.iconbitmap(find_by_relative_path("Assets" + os_separator + "logo.ico"))
+        # Platform-specific icon handling
+        try:
+            if sys.platform == "win32":
+                window.iconbitmap(find_by_relative_path("Assets" + os_separator + "logo.ico"))
+            else:
+                # On Linux/macOS, use PNG icon
+                icon_path = find_by_relative_path("Assets" + os_separator + "logo.png")
+                if os_path_exists(icon_path):
+                    icon_image = pillow_image_open(icon_path)
+                    icon_photo = CTkImage(icon_image, size=(64, 64))
+                    window.iconphoto(True, icon_photo._light_image)
+        except Exception as e:
+            print(f"[{app_name}] Warning: Could not set window icon: {e}")
 
         place_loadFile_section()
 
@@ -2972,10 +3015,19 @@ class App():
 
 if __name__ == "__main__":
     
-    if os_path_exists(FFMPEG_EXE_PATH): 
-        print(f"[{app_name}] ffmpeg.exe found")
+    # Check if ffmpeg is available
+    if sys.platform == "win32":
+        if os_path_exists(FFMPEG_EXE_PATH): 
+            print(f"[{app_name}] ffmpeg.exe found")
+        else:
+            print(f"[{app_name}] ffmpeg.exe not found, please install ffmpeg.exe following the guide")
     else:
-        print(f"[{app_name}] ffmpeg.exe not found, please install ffmpeg.exe following the guide")
+        # On Linux/macOS, check if system ffmpeg is available
+        try:
+            subprocess_run([FFMPEG_EXE_PATH, "-version"], capture_output=True, check=True)
+            print(f"[{app_name}] system ffmpeg found")
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            print(f"[{app_name}] system ffmpeg not found, please install ffmpeg")
 
     if os_path_exists(USER_PREFERENCE_PATH):
         print(f"[{app_name}] Preference file exist")
@@ -3009,8 +3061,16 @@ if __name__ == "__main__":
         default_VRAM_limiter         = str(4)
 
     multiprocessing_freeze_support()
-    set_appearance_mode("Dark")
-    set_default_color_theme("dark-blue")
+    try:
+        set_appearance_mode("Dark")
+        set_default_color_theme("blue")  # Use simpler theme
+    except Exception as e:
+        print(f"Theme setting error: {e}")
+        # Try fallback theme
+        try:
+            set_default_color_theme("blue")
+        except Exception as e2:
+            print(f"Fallback theme also failed: {e2}")
 
     # Leggi la RAM totale in GB
     ram_gb = round(psutil_virtual_memory().total / (1024**3))
